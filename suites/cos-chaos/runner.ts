@@ -1,0 +1,225 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import type { Case, Variant, VariantOutput } from "../../src/types.ts";
+import {
+  toOutput,
+  type ChaosAnswer,
+  type ChaosInput,
+  type Scenario,
+} from "./types.ts";
+
+/**
+ * Runs one chaos scenario as `bun test <file> -t <anchored pattern>` inside a chief-of-staff
+ * checkout and turns bun's own summary into a ChaosAnswer. Two checkouts: liveCheckout tracks
+ * the working tree directly; pinnedCheckout materializes one commit, once, under data/ so repeat
+ * runs cost nothing and the chief-of-staff repository itself is never written to.
+ */
+
+const DATA_ROOT = join(import.meta.dir, "..", "..", "data", "cos-chaos");
+/** Extra time past a scenario's own budgetMs before the runner kills the process itself. bun's
+ *  own --timeout already bounds the test body; this is the backstop for bun startup/teardown. */
+const KILL_GRACE_MS = 10_000;
+
+function sh(
+  cmd: string[],
+  opts: { cwd?: string } = {},
+): { code: number; out: string } {
+  const r = Bun.spawnSync(cmd, {
+    cwd: opts.cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    code: r.exitCode,
+    out: (r.stdout.toString() + r.stderr.toString()).trim(),
+  };
+}
+
+export async function liveCheckout(): Promise<string> {
+  const dir =
+    process.env.COS_CHECKOUT ?? join(homedir(), "wildcard", "chief-of-staff");
+  if (!existsSync(dir)) {
+    throw new Error(
+      `chief-of-staff checkout not found at ${dir} (set COS_CHECKOUT)`,
+    );
+  }
+  return dir;
+}
+
+/** Materializes `sha` into data/cos-chaos/checkouts/<sha>/ via `git archive | tar -x`, installs once,
+ *  and marks it ready so a later call for the same sha is instant. Never touches the live checkout. */
+export async function pinnedCheckout(sha: string): Promise<string> {
+  const cos = await liveCheckout();
+  const dir = join(DATA_ROOT, "checkouts", sha);
+  const marker = join(dir, ".weigh-ready");
+  if (existsSync(marker)) return dir;
+  mkdirSync(dir, { recursive: true });
+  const archive = Bun.spawnSync(["git", "-C", cos, "archive", sha], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (archive.exitCode !== 0) {
+    throw new Error(
+      `git archive ${sha} failed: ${archive.stderr.toString().slice(-500)}`,
+    );
+  }
+  const tar = Bun.spawnSync(["tar", "-x", "-C", dir], {
+    stdin: archive.stdout,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (tar.exitCode !== 0) {
+    throw new Error(
+      `tar extract of ${sha} into ${dir} failed: ${tar.stderr.toString().slice(-500)}`,
+    );
+  }
+  const install = Bun.spawnSync(["bun", "install", "--frozen-lockfile"], {
+    cwd: dir,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (install.exitCode !== 0) {
+    throw new Error(
+      `bun install failed in ${dir}: ${(install.stdout.toString() + install.stderr.toString()).slice(-500)}`,
+    );
+  }
+  writeFileSync(marker, new Date().toISOString());
+  return dir;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The checkout's commit: `live:<sha>` when the directory is a git repo (liveCheckout), otherwise
+ *  the directory's own basename, which pinnedCheckout always names after the sha it materialized. */
+function cosRefFor(dir: string): string {
+  const r = sh(["git", "-C", dir, "rev-parse", "--short", "HEAD"]);
+  return r.code === 0 ? `live:${r.out}` : basename(dir);
+}
+
+function tail(s: string, n = 600): string {
+  return s.trim().slice(-n);
+}
+
+function parseBunOutput(
+  output: string,
+  exitCode: number | null,
+  killed: boolean,
+  budgetMs: number,
+): Omit<ChaosAnswer, "durationMs" | "cosRef"> {
+  if (killed) {
+    return {
+      passed: false,
+      exitCode,
+      testsRun: 0,
+      expectCalls: null,
+      timedOut: true,
+      failure: `scenario exceeded its ${budgetMs}ms budget and was killed`,
+    };
+  }
+  if (/matched 0 tests/.test(output)) {
+    return {
+      passed: false,
+      exitCode,
+      testsRun: 0,
+      expectCalls: null,
+      timedOut: false,
+      failure: `selector matched zero tests: ${tail(output, 300)}`,
+    };
+  }
+  const ran = output.match(/Ran (\d+) tests? across \d+ files?\.?/);
+  if (!ran) {
+    return {
+      passed: false,
+      exitCode,
+      testsRun: 0,
+      expectCalls: null,
+      timedOut: false,
+      failure: `no test summary in bun test output (exit ${exitCode}): ${tail(output)}`,
+    };
+  }
+  const testsRun = Number(ran[1]);
+  if (testsRun !== 1) {
+    return {
+      passed: false,
+      exitCode,
+      testsRun,
+      expectCalls: null,
+      timedOut: false,
+      failure: `selector matched ${testsRun} tests, expected exactly 1`,
+    };
+  }
+  const pass = Number(output.match(/^\s*(\d+) pass$/m)?.[1] ?? "0");
+  const fail = Number(output.match(/^\s*(\d+) fail$/m)?.[1] ?? "0");
+  const expectMatch = output.match(/(\d+) expect\(\) calls/);
+  const expectCalls = expectMatch ? Number(expectMatch[1]) : null;
+  const timedOut = /timed out after \d+ms/.test(output);
+  const passed = exitCode === 0 && pass === 1 && fail === 0 && !timedOut;
+  const failure = passed
+    ? null
+    : timedOut
+      ? `test timed out: ${tail(output, 300)}`
+      : `bun test reported ${fail} failing of ${testsRun} (exit ${exitCode}): ${tail(output)}`;
+  return { passed, exitCode, testsRun, expectCalls, timedOut, failure };
+}
+
+async function runScenario(
+  dir: string,
+  scenario: Scenario,
+): Promise<ChaosAnswer> {
+  const cosRef = cosRefFor(dir);
+  const pattern = `^${escapeRegExp(scenario.name)}$`;
+  const start = performance.now();
+  const child = Bun.spawn(
+    [
+      "bun",
+      "test",
+      scenario.file,
+      "-t",
+      pattern,
+      "--timeout",
+      String(scenario.budgetMs),
+    ],
+    { cwd: dir, stdout: "pipe", stderr: "pipe" },
+  );
+  let killed = false;
+  const killer = setTimeout(() => {
+    killed = true;
+    child.kill("SIGKILL");
+  }, scenario.budgetMs + KILL_GRACE_MS);
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  clearTimeout(killer);
+  const durationMs = performance.now() - start;
+  const parsed = parseBunOutput(
+    stdout + stderr,
+    exitCode,
+    killed,
+    scenario.budgetMs,
+  );
+  return { ...parsed, durationMs, cosRef };
+}
+
+/** A Weigh Variant that runs every scenario against whichever checkout `checkout()` returns. */
+export function chaosVariant(
+  name: string,
+  description: string,
+  checkout: () => Promise<string>,
+): Variant {
+  return {
+    name,
+    description,
+    run: async (c: Case): Promise<VariantOutput> => {
+      const scenario = c.input as ChaosInput;
+      const start = performance.now();
+      const dir = await checkout();
+      const answer = await runScenario(dir, scenario);
+      return toOutput(answer, performance.now() - start);
+    },
+  };
+}

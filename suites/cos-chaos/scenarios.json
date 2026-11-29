@@ -1,0 +1,186 @@
+[
+  {
+    "id": "crash-matrix-before-attempt-line",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "crash before the attempt line (killed while waiting for the lock): nothing is recorded and the retry sends exactly once",
+    "family": "crash-matrix",
+    "invariant": "A provider submission must never happen more than once for the same key, even when the process is killed before the attempt line is written and the retry starts fresh.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "crash-matrix-after-about-to-send",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "gateway crash after about-to-send and before any spawn: the retry is unknown, never a second send",
+    "family": "crash-matrix",
+    "invariant": "A stale about-to-send with no completion must never be treated as a confirmed send or trigger a second provider call.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "crash-matrix-after-attempt-line",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "crash after the attempt line and before the provider call: the retry is a duplicate, zero provider calls, through the guard and through the gateway",
+    "family": "crash-matrix",
+    "invariant": "A key with a written attempt line but no provider call must never be retried as a fresh send; the retry must be blocked as a duplicate.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "crash-matrix-after-provider-acceptance",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "crash after provider acceptance and before the result line: the retry is a duplicate and the provider count stays at one",
+    "family": "crash-matrix",
+    "invariant": "A key the provider already accepted must never be submitted to the provider a second time, even if the result line was never written.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "crash-matrix-process-restart",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "process restart: a new gateway process and a new guard process see the same ledger and send nothing again",
+    "family": "crash-matrix",
+    "invariant": "A fresh gateway or guard process must never re-send a key the ledger already shows as sent.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "crash-matrix-beyond-48-hours",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "beyond 48 hours the key is free again: exactly one more provider call, then duplicates",
+    "family": "crash-matrix",
+    "invariant": "A key outside the 48-hour window must never be sent more than once more, and once resent it must never be sent again.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "crash-matrix-midnight-boundary",
+    "file": "test/chaos/crash-matrix.test.ts",
+    "name": "a send that crashed in the last minutes before UTC midnight is still reconciled to unknown after midnight",
+    "family": "crash-matrix",
+    "invariant": "A send that crashed near UTC midnight must never be lost or double-counted across the day boundary; it must resolve to unknown, not sent or failed.",
+    "budgetMs": 31000
+  },
+  {
+    "id": "concurrency-fifty-callers-budget",
+    "file": "test/chaos/concurrency.test.ts",
+    "name": "50 concurrent guard callers (25 identical keys, 25 distinct) cannot exceed the 3 per 10 minute budget or send a key twice",
+    "family": "concurrency",
+    "invariant": "Concurrent callers must never push provider calls past the configured budget or send the same key twice.",
+    "budgetMs": 30000
+  },
+  {
+    "id": "concurrency-fifty-callers-warm-budget",
+    "file": "test/chaos/concurrency.test.ts",
+    "name": "the same fifty, run again a moment later: still nothing (duplicates and the full window), no provider call at all",
+    "family": "concurrency",
+    "invariant": "A caller must never reach the provider once the budget window is already exhausted.",
+    "budgetMs": 30000
+  },
+  {
+    "id": "kill-races-stop-during-lock-wait",
+    "file": "test/chaos/kill-races.test.ts",
+    "name": "STOP during the lock wait: the waiting guard process is blocked:kill with zero provider calls",
+    "family": "kill-races",
+    "invariant": "A guard process must never reach the provider once a kill switch is set, even if the kill arrives while it is queued behind the lock.",
+    "budgetMs": 20000
+  },
+  {
+    "id": "kill-races-stop-during-dispatch-prep",
+    "file": "test/chaos/kill-races.test.ts",
+    "name": "STOP during dispatch preparation: the kill lands after the gateway checked and before the guard ran, and the guard refuses",
+    "family": "kill-races",
+    "invariant": "The gateway must never spawn the guard, and the guard must never call the provider, once a kill file exists before dispatch.",
+    "budgetMs": 20000
+  },
+  {
+    "id": "kill-races-resume-named-act",
+    "file": "test/chaos/kill-races.test.ts",
+    "name": "a resume is a named act and a re-created kill file is honoured on the very next call (no stale RESUME can clear it)",
+    "family": "kill-races",
+    "invariant": "A kill switch must never be cleared without a named resume, and a kill file re-created after a resume must never be ignored on the next call.",
+    "budgetMs": 20000
+  },
+  {
+    "id": "storage-failure-unwritable-ledger-dir",
+    "file": "test/chaos/storage-failure.test.ts",
+    "name": "an unwritable ledger directory: the guard answers guard-error (exit 6), the gateway fails closed, zero provider calls, no osascript",
+    "family": "storage-failure",
+    "invariant": "A send must never reach the provider when the ledger directory cannot be written.",
+    "budgetMs": 51000
+  },
+  {
+    "id": "storage-failure-corrupt-ledger-lines",
+    "file": "test/chaos/storage-failure.test.ts",
+    "name": "corrupt ledger lines (garbage, a truncated object, a non-object) are skipped by both readers and the budget still counts the good ones",
+    "family": "storage-failure",
+    "invariant": "A corrupt ledger line must never be counted toward the budget or crash the reader; the budget must still enforce correctly from the good lines.",
+    "budgetMs": 51000
+  },
+  {
+    "id": "storage-failure-broken-configuration",
+    "file": "test/chaos/storage-failure.test.ts",
+    "name": "missing or broken configuration never opens the budget: compiled defaults apply, and a corrupt guard budgets.json fails closed",
+    "family": "storage-failure",
+    "invariant": "Missing or malformed configuration must never be read as an unlimited budget; the guard and gateway must always fail closed or fall back to compiled defaults.",
+    "budgetMs": 51000
+  },
+  {
+    "id": "storage-failure-lock-held-forever",
+    "file": "test/chaos/storage-failure.test.ts",
+    "name": "a lock held forever: blocked:lock (exit 3) within 3 seconds, and the gateway does not fall back to Messages.app",
+    "family": "storage-failure",
+    "invariant": "A caller waiting on a permanently held lock must never hang past the lock timeout or fall back to Messages.app.",
+    "budgetMs": 51000
+  },
+  {
+    "id": "storage-failure-read-only-ledger-dir",
+    "file": "test/chaos/storage-failure.test.ts",
+    "name": "a read-only ledger directory makes append throw and the gateway refuses to send around it",
+    "family": "storage-failure",
+    "invariant": "A send must never be dispatched when the ledger cannot record it, for any channel.",
+    "budgetMs": 51000
+  },
+  {
+    "id": "reconcile-look-alikes-and-ambiguous",
+    "file": "test/chaos/reconcile.test.ts",
+    "name": "equal-length look-alikes and two identical candidates stay unknown; one exact match settles; nothing is dispatched",
+    "family": "reconcile",
+    "invariant": "An ambiguous or merely similar message must never be adopted as a match; only an exact, unambiguous match may settle a key.",
+    "budgetMs": 20000
+  },
+  {
+    "id": "reconcile-delayed-visibility",
+    "file": "test/chaos/reconcile.test.ts",
+    "name": "delayed visibility: an empty listing proves nothing; the message appears on the second pass and settles once",
+    "family": "reconcile",
+    "invariant": "An empty or incomplete listing must never be treated as proof of failure, and a settled key must never be settled a second time.",
+    "budgetMs": 20000
+  },
+  {
+    "id": "reconcile-duplicate-list-results",
+    "file": "test/chaos/reconcile.test.ts",
+    "name": "duplicate list results: the same message twice is one settlement, never two, and never a second send",
+    "family": "reconcile",
+    "invariant": "The same listed message appearing twice must never produce two settlements or trigger a second send.",
+    "budgetMs": 20000
+  },
+  {
+    "id": "no-fallback-non-definitive-guard-answers",
+    "file": "test/chaos/no-fallback.test.ts",
+    "name": "every non-definitive guard answer: exactly one spawn, never osascript, and the gateway answer names the reason",
+    "family": "no-fallback",
+    "invariant": "A non-definitive guard answer must never fall back to Messages.app, and must never cause more than one guard spawn.",
+    "budgetMs": 26000
+  },
+  {
+    "id": "no-fallback-definitive-failure-falls-back",
+    "file": "test/chaos/no-fallback.test.ts",
+    "name": "only a definitive Dial failure falls back, through the same budget: not_signed_in and a usage error reach Messages.app, a 5xx does not",
+    "family": "no-fallback",
+    "invariant": "A fallback to Messages.app must never happen for anything other than a definitive Dial failure or usage error, and must never bypass the notify budget.",
+    "budgetMs": 26000
+  },
+  {
+    "id": "no-fallback-real-guard-end-to-end",
+    "file": "test/chaos/no-fallback.test.ts",
+    "name": "with the real guard: a kill file, a held lock and a duplicate each end in one guard spawn and no Messages.app",
+    "family": "no-fallback",
+    "invariant": "An end-to-end send through the real guard must never produce an imessage fallback line, regardless of kill, lock, or duplicate state.",
+    "budgetMs": 26000
+  }
+]
