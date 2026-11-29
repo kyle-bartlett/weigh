@@ -1,0 +1,5 @@
+[test]
+# Every Weigh test lives under test/. Without this, `bun test` also recurses into
+# data/cos-chaos/checkouts/**, the materialized chief-of-staff checkouts the cos-chaos
+# suite caches there, and runs their test files too.
+root = "test"

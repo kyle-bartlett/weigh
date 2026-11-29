@@ -121,10 +121,10 @@ describe("asserted-something", () => {
       check.test(caseFor(SCENARIO), outputFor(answer({ expectCalls: 0 }))),
     ).toBe(false);
   });
-  test("is null, not false, when bun printed no expect count", () => {
+  test("fails, not null, when bun printed no expect count (a zero-assertion pass)", () => {
     expect(
       check.test(caseFor(SCENARIO), outputFor(answer({ expectCalls: null }))),
-    ).toBeNull();
+    ).toBe(false);
   });
 });
 

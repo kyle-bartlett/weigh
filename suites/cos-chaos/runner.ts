@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Case, Variant, VariantOutput } from "../../src/types.ts";
@@ -11,12 +11,15 @@ import {
 
 /**
  * Runs one chaos scenario as `bun test <file> -t <anchored pattern>` inside a chief-of-staff
- * checkout and turns bun's own summary into a ChaosAnswer. Two checkouts: liveCheckout tracks
- * the working tree directly; pinnedCheckout materializes one commit, once, under data/ so repeat
- * runs cost nothing and the chief-of-staff repository itself is never written to.
+ * checkout and turns bun's own summary into a ChaosAnswer. Two checkouts: liveCheckout mirrors
+ * the working tree into an isolated snapshot under data/ before every call, so the test process
+ * never runs with the real chief-of-staff checkout as its cwd; pinnedCheckout materializes one
+ * commit, once, under data/ so repeat runs cost nothing. Neither ever writes to the chief-of-staff
+ * repository itself.
  */
 
 const DATA_ROOT = join(import.meta.dir, "..", "..", "data", "cos-chaos");
+const LIVE_SNAPSHOT_DIR = join(DATA_ROOT, "live-snapshot");
 /** Extra time past a scenario's own budgetMs before the runner kills the process itself. bun's
  *  own --timeout already bounds the test body; this is the backstop for bun startup/teardown. */
 const KILL_GRACE_MS = 10_000;
@@ -36,7 +39,39 @@ function sh(
   };
 }
 
-export async function liveCheckout(): Promise<string> {
+/** Mirrors `source` into LIVE_SNAPSHOT_DIR (everything but .git history noise and node_modules,
+ *  which is symlinked back read-from rather than copied) so the chaos test process never runs
+ *  with `source` itself as its cwd. Re-synced on every call, so the snapshot always matches the
+ *  live working tree at the moment the candidate variant runs. */
+function materializeLiveSnapshot(source: string): string {
+  mkdirSync(LIVE_SNAPSHOT_DIR, { recursive: true });
+  const rsync = Bun.spawnSync(
+    [
+      "rsync",
+      "-a",
+      "--delete",
+      "--exclude=node_modules",
+      `${source}/`,
+      `${LIVE_SNAPSHOT_DIR}/`,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  if (rsync.exitCode !== 0) {
+    throw new Error(
+      `rsync of live checkout into ${LIVE_SNAPSHOT_DIR} failed: ${rsync.stderr.toString().slice(-500)}`,
+    );
+  }
+  const nodeModulesLink = join(LIVE_SNAPSHOT_DIR, "node_modules");
+  const sourceNodeModules = join(source, "node_modules");
+  if (!existsSync(nodeModulesLink) && existsSync(sourceNodeModules)) {
+    symlinkSync(sourceNodeModules, nodeModulesLink);
+  }
+  return LIVE_SNAPSHOT_DIR;
+}
+
+/** The real chief-of-staff checkout location. Read from (for `git archive` and the live rsync
+ *  source) but never used as a test process's cwd — see materializeLiveSnapshot and pinnedCheckout. */
+function resolveCosDir(): string {
   const dir =
     process.env.COS_CHECKOUT ?? join(homedir(), "wildcard", "chief-of-staff");
   if (!existsSync(dir)) {
@@ -47,10 +82,14 @@ export async function liveCheckout(): Promise<string> {
   return dir;
 }
 
+export async function liveCheckout(): Promise<string> {
+  return materializeLiveSnapshot(resolveCosDir());
+}
+
 /** Materializes `sha` into data/cos-chaos/checkouts/<sha>/ via `git archive | tar -x`, installs once,
  *  and marks it ready so a later call for the same sha is instant. Never touches the live checkout. */
 export async function pinnedCheckout(sha: string): Promise<string> {
-  const cos = await liveCheckout();
+  const cos = resolveCosDir();
   const dir = join(DATA_ROOT, "checkouts", sha);
   const marker = join(dir, ".weigh-ready");
   if (existsSync(marker)) return dir;
@@ -74,8 +113,14 @@ export async function pinnedCheckout(sha: string): Promise<string> {
       `tar extract of ${sha} into ${dir} failed: ${tar.stderr.toString().slice(-500)}`,
     );
   }
+  // Point BUN_TMPDIR at a directory under DATA_ROOT rather than relying on the OS default: some
+  // sandboxes restrict access to the default temp directory, which otherwise fails bun install
+  // with "EPERM accessing temporary directory" even though the install itself would succeed.
+  const bunTmp = join(DATA_ROOT, "tmp");
+  mkdirSync(bunTmp, { recursive: true });
   const install = Bun.spawnSync(["bun", "install", "--frozen-lockfile"], {
     cwd: dir,
+    env: { ...Bun.env, BUN_TMPDIR: bunTmp },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -92,9 +137,13 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The checkout's commit: `live:<sha>` when the directory is a git repo (liveCheckout), otherwise
- *  the directory's own basename, which pinnedCheckout always names after the sha it materialized. */
+/** The checkout's commit: `live:<sha>` when the directory has its own .git (liveCheckout's rsynced
+ *  snapshot), otherwise the directory's own basename, which pinnedCheckout always names after the
+ *  sha it materialized. Checked with existsSync first: `git -C dir rev-parse` would otherwise walk
+ *  up to Weigh's own .git for a pinned checkout, which has none of its own (git archive drops it),
+ *  and misreport Weigh's commit as the chief-of-staff one. */
 function cosRefFor(dir: string): string {
+  if (!existsSync(join(dir, ".git"))) return basename(dir);
   const r = sh(["git", "-C", dir, "rev-parse", "--short", "HEAD"]);
   return r.code === 0 ? `live:${r.out}` : basename(dir);
 }

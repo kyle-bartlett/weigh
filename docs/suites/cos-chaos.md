@@ -29,7 +29,10 @@ commit on that repo, so a regression there shows up as a candidate drop
 against the pinned baseline. `chaosVariant(name, description, checkout)`
 wires a named variant to whichever checkout function it is given; both
 run every scenario the same way, `bun test <file> -t <name>` inside that
-checkout, reading back the exit code, stdout and timing.
+checkout, reading back the exit code, stdout and timing. `liveCheckout`
+never runs tests against `~/wildcard/chief-of-staff` itself: it mirrors
+the live tree into `data/cos-chaos/live-snapshot/` first, so a scenario
+can never write to the real checkout.
 
 ## ChaosAnswer to VariantOutput
 
@@ -58,3 +61,21 @@ bun src/cli.ts gate cos-chaos
 `gate` exits 1 unless the live checkout clears the suite's `Gate` against
 the pinned baseline. All three commands run locally; none of them publish
 a run to the hub.
+
+## Status
+
+Gated today: `bunx tsc --noEmit`, `bun test`, `bun src/cli.ts run
+suites/cos-chaos.ts --concurrency 1 --no-events`, and `bun src/cli.ts gate
+cos-chaos` all pass locally, with the gate at exit code 0 against the
+`888ceb4c84649b97493e4bd2012e18a3ed8e61b4` baseline. See
+`docs/suites/cos-chaos-first-run.md`'s Final run section for the numbers
+and `docs/suites/cos-chaos-review.md`'s Resolution section for what the
+review found and how it was fixed.
+
+Not done, and out of scope for this pass:
+
+- Publishing a run to the hub (weigh.bartlettlabs.io). This suite has only
+  ever been run and gated locally.
+- Wiring `weigh gate cos-chaos` into chief-of-staff's own release path, so
+  a chief-of-staff change is checked against this gate before it ships,
+  rather than run by hand from the Weigh side.

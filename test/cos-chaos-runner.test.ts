@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { chaosVariant } from "../suites/cos-chaos/runner.ts";
+import { chaosVariant, liveCheckout } from "../suites/cos-chaos/runner.ts";
 import type { Scenario } from "../suites/cos-chaos/types.ts";
 import type { Case } from "../src/types.ts";
 
@@ -32,6 +32,9 @@ test("bad test", () => {
 });
 test("slow test", async () => {
   await new Promise((r) => setTimeout(r, 2000));
+});
+test("no assert test", () => {
+  const x = 1 + 1;
 });
 `,
   );
@@ -130,4 +133,33 @@ describe("chaosVariant", () => {
     expect(a.timedOut).toBe(true);
     expect(a.failure as string).toContain("timed out");
   }, 10_000);
+
+  test("zero-assertion pass: bun omits the expect() calls line entirely", async () => {
+    const dir = fixtureDir();
+    const out = await run(dir, scenario({ name: "no assert test" }));
+    const a = out.output as Record<string, unknown>;
+    expect(a.passed).toBe(true);
+    expect(a.testsRun).toBe(1);
+    expect(a.expectCalls).toBeNull();
+  });
+});
+
+describe("liveCheckout", () => {
+  test("materializes an isolated snapshot, never the source checkout itself", async () => {
+    const src = mkdtempSync(join(tmpdir(), "weigh-cos-chaos-live-src-"));
+    dirs.push(src);
+    writeFileSync(join(src, "marker.txt"), "original");
+    const prevEnv = process.env.COS_CHECKOUT;
+    process.env.COS_CHECKOUT = src;
+    try {
+      const dir = await liveCheckout();
+      expect(dir).not.toBe(src);
+      expect(readFileSync(join(dir, "marker.txt"), "utf-8")).toBe("original");
+      writeFileSync(join(dir, "marker.txt"), "mutated inside the snapshot");
+      expect(readFileSync(join(src, "marker.txt"), "utf-8")).toBe("original");
+    } finally {
+      if (prevEnv === undefined) delete process.env.COS_CHECKOUT;
+      else process.env.COS_CHECKOUT = prevEnv;
+    }
+  });
 });

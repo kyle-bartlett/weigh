@@ -30,10 +30,13 @@ export const checks: Check[] = [
     id: "asserted-something",
     kind: "code",
     description:
-      "The test made at least one assertion, so a test that runs but checks nothing cannot pass.",
+      "The test made at least one assertion, so a test that runs but checks nothing cannot pass. " +
+      "A missing assertion count fails closed rather than being excluded from the rate: bun omits " +
+      'the "N expect() calls" summary line entirely when a test makes zero assertions, so treating ' +
+      "that as unanswered would let a zero-assertion pass clear this check.",
     test: (_c, o) => {
       const calls = out(o).expectCalls;
-      return calls === null ? null : calls > 0;
+      return calls !== null && calls > 0;
     },
   },
 ];
